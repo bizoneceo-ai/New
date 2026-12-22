@@ -51,7 +51,7 @@ class AnalysisTest {
         val text = Analysis.describe(listOf(Move(16, 13, 3), Move(13, 7, 6)), Variant.LONG, Player.WHITE, past = true)
         assertTrue(text == "провели шашку с 16 на 7", text)
         val head = Analysis.describe(listOf(Move(13, 7, 6), Move(24, 21, 3)), Variant.LONG, Player.WHITE, past = false)
-        assertTrue(head == "провести шашку с 13 на 7, снять шашку с головы на 21", head)
+        assertTrue(head == "снять шашку с головы на 21, провести шашку с 13 на 7", head)
         val pair = Analysis.describe(listOf(Move(8, 5, 3), Move(8, 5, 3)), Variant.SHORT, Player.WHITE, past = true)
         assertTrue(pair == "провели две шашки с 8 на 5", pair)
         // Black's numbers are shown as printed on the board.

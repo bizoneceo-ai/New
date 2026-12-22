@@ -140,8 +140,10 @@ fun GameScreen(
         DynamicLayer(controller, layout, theme, faceToFace)
 
         for ((player, spec) in layout.panels) {
-            if (focus != null && player == Player.BLACK) {
-                PanelHost(spec.rect, upsideDown = false) { MistakeCard(controller, focus, theme) }
+            if (focus != null) {
+                PanelHost(spec.rect, upsideDown = false) {
+                    if (player == Player.BLACK) MistakeCard(focus) else MistakeNav(controller, focus, theme)
+                }
                 continue
             }
             PanelHost(spec.rect, spec.upsideDown) {
@@ -405,7 +407,8 @@ fun DrawScope.drawDynamic(
         withTransform({ if (flip) rotate(180f, center) }) { drawText(measured, topLeft = tl) }
     }
 
-    // Dice.
+    // Dice (hidden while a past turn is shown: they belong to the live game).
+    if (focus != null) return
     val canThrow = c.canThrow
     for ((i, d) in c.tray.dice.withIndex()) {
         val colors = if (c.openingThrow) (if (i == 0) IvoryDie else EbonyDie) else theme.dice
@@ -755,10 +758,9 @@ private fun ReviewBlock(review: GameReview, theme: BoardTheme, titled: Boolean, 
     }
 }
 
-/** Explanation of the mistake shown on the board, with stepping between mistakes. */
+/** Explanation of the mistake shown on the board. */
 @Composable
-private fun MistakeCard(c: GameController, m: Mistake, theme: BoardTheme) {
-    val all = c.reviewMistakes
+private fun MistakeCard(m: Mistake) {
     Box(Modifier.fillMaxSize().padding(8.dp), contentAlignment = Alignment.Center) {
         Column(
             Modifier
@@ -780,26 +782,34 @@ private fun MistakeCard(c: GameController, m: Mistake, theme: BoardTheme) {
             MoveLine(PlayedColor, "Вы", m.playedText)
             MoveLine(BestColor, "Лучше", m.bestText)
             m.why?.let { Text("Почему: $it", color = Color(0xFFBFB3A0), fontSize = 14.sp) }
-            Row(
-                Modifier.fillMaxWidth().padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (all.size > 1) {
-                    OutlinedButton(onClick = { c.stepMistake(-1) }, contentPadding = PaddingValues(horizontal = 14.dp)) {
-                        Text("‹", color = theme.accent, fontSize = 18.sp)
-                    }
-                    Text("${all.indexOf(m) + 1} из ${all.size}", color = Color(0xFFA89C88), fontSize = 13.sp)
-                    OutlinedButton(onClick = { c.stepMistake(1) }, contentPadding = PaddingValues(horizontal = 14.dp)) {
-                        Text("›", color = theme.accent, fontSize = 18.sp)
-                    }
-                }
-                Spacer(Modifier.weight(1f))
-                Button(
-                    onClick = { c.showMistake(null) },
-                    colors = ButtonDefaults.buttonColors(containerColor = theme.accent, contentColor = Color(0xFF1B1410)),
-                ) { Text("К итогам", fontWeight = FontWeight.Bold) }
+        }
+    }
+}
+
+/** Stepping between the reviewed mistakes and back to the summary. */
+@Composable
+private fun MistakeNav(c: GameController, m: Mistake, theme: BoardTheme) {
+    val all = c.reviewMistakes
+    Box(Modifier.fillMaxSize().padding(8.dp), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier
+                .widthIn(max = 720.dp)
+                .fillMaxWidth()
+                .background(Color(0x66000000), RoundedCornerShape(18.dp))
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (all.size > 1) {
+                OutlinedButton(onClick = { c.stepMistake(-1) }) { Text("‹ Пред.", color = theme.accent) }
+                Text("${all.indexOf(m) + 1} из ${all.size}", color = Color(0xFFA89C88), fontSize = 14.sp)
+                OutlinedButton(onClick = { c.stepMistake(1) }) { Text("След. ›", color = theme.accent) }
             }
+            Spacer(Modifier.weight(1f))
+            Button(
+                onClick = { c.showMistake(null) },
+                colors = ButtonDefaults.buttonColors(containerColor = theme.accent, contentColor = Color(0xFF1B1410)),
+            ) { Text("К итогам", fontWeight = FontWeight.Bold) }
         }
     }
 }

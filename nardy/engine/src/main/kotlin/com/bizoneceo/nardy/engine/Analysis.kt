@@ -215,7 +215,8 @@ object Analysis {
         fun abs(rel: Int) = variant.abs(player, rel)
         fun verb(pastForm: String, infinitive: String) = if (past) pastForm else infinitive
         val parts = LinkedHashMap<String, Int>()
-        for (c in chains(moves)) {
+        // Farthest checkers first (the head, then down the board), as a player would read it.
+        for (c in chains(moves).sortedByDescending { it.start }) {
             val text = when {
                 c.start == BAR -> verb("ввели", "ввести") + " {} с бара на ${abs(c.end)}"
                 c.end == OFF -> verb("выбросили", "выбросить") + " {} с ${abs(c.start)}"
