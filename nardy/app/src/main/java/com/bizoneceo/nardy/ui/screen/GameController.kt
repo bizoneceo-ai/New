@@ -12,6 +12,7 @@ import com.bizoneceo.nardy.engine.GameReview
 import com.bizoneceo.nardy.engine.TurnRecord
 import com.bizoneceo.nardy.engine.AiLevel
 import com.bizoneceo.nardy.engine.GameState
+import com.bizoneceo.nardy.engine.Mistake
 import com.bizoneceo.nardy.engine.Move
 import com.bizoneceo.nardy.engine.Phase
 import com.bizoneceo.nardy.engine.Player
@@ -510,11 +511,30 @@ class GameController(
         private set
     private var reviewGeneration = 0
 
+    /** A mistake from the review being shown on the board, or null for the live game. */
+    var focus by mutableStateOf<Mistake?>(null)
+        private set
+
+    /** All reviewed mistakes in the order they are shown. */
+    val reviewMistakes: List<Mistake> get() = reviews?.flatMap { it.mistakes } ?: emptyList()
+
+    fun showMistake(m: Mistake?) {
+        focus = m
+    }
+
+    /** Step to the previous (-1) or next (+1) mistake of the review. */
+    fun stepMistake(delta: Int) {
+        val all = reviewMistakes
+        val i = all.indexOf(focus)
+        if (i >= 0) focus = all[(i + delta + all.size) % all.size]
+    }
+
     private fun clearHistory() {
         history.clear()
         turnStart = null
         turnMoves.clear()
         reviews = null
+        focus = null
         reviewGeneration++
     }
 

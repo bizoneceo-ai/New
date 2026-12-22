@@ -86,6 +86,10 @@ class AppModel(private val storage: Storage, random: Random, platformFeedback: F
 
     /** Handles system back; returns false when the app should close. */
     fun back(): Boolean {
+        if (screen == AppScreen.GAME && controller.focus != null) {
+            controller.showMistake(null)
+            return true
+        }
         if (screen == AppScreen.GAME) {
             screen = AppScreen.MENU
             return true

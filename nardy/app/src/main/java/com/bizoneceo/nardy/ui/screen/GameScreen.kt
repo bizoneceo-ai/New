@@ -3,6 +3,7 @@ package com.bizoneceo.nardy.ui.screen
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +45,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Canvas as GraphicsCanvas
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -67,10 +71,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bizoneceo.nardy.engine.BAR
 import com.bizoneceo.nardy.engine.GameReview
+import com.bizoneceo.nardy.engine.Mistake
+import com.bizoneceo.nardy.engine.Move
+import com.bizoneceo.nardy.engine.Position
+import com.bizoneceo.nardy.engine.Severity
 import com.bizoneceo.nardy.engine.Phase
 import com.bizoneceo.nardy.engine.Player
 import com.bizoneceo.nardy.engine.Variant
 import com.bizoneceo.nardy.engine.WinKind
+import com.bizoneceo.nardy.ui.board.BoardGeometry
 import com.bizoneceo.nardy.ui.board.BoardTheme
 import com.bizoneceo.nardy.ui.board.CheckerColors
 import com.bizoneceo.nardy.ui.board.Spot
@@ -114,7 +123,9 @@ fun GameScreen(
             w - insets.getRight(density, dir),
             h - insets.getBottom(density),
         )
-        val minPanel = with(density) { 76.dp.toPx() }
+        val focus = controller.focus
+        // While a mistake is shown the board shrinks a little to make room for its explanation.
+        val minPanel = with(density) { (if (focus != null) 200.dp else 76.dp).toPx() }
         // Against the computer nobody sits opposite, so nothing is turned upside down.
         val faceToFace = settings.faceToFace && controller.aiPlayer == null
         val layout = remember(state.variant, content, fold, faceToFace, minPanel) {
@@ -129,6 +140,10 @@ fun GameScreen(
         DynamicLayer(controller, layout, theme, faceToFace)
 
         for ((player, spec) in layout.panels) {
+            if (focus != null && player == Player.BLACK) {
+                PanelHost(spec.rect, upsideDown = false) { MistakeCard(controller, focus, theme) }
+                continue
+            }
             PanelHost(spec.rect, spec.upsideDown) {
                 PlayerPanel(
                     controller = controller,
@@ -140,7 +155,7 @@ fun GameScreen(
             }
         }
 
-        if (state.phase == Phase.GAME_OVER || state.phase == Phase.MATCH_OVER) {
+        if (focus == null && (state.phase == Phase.GAME_OVER || state.phase == Phase.MATCH_OVER)) {
             val winner = state.result?.winner ?: Player.WHITE
             val flip = faceToFace && winner == Player.BLACK && layout.panels[Player.BLACK]?.upsideDown == true
             PanelHost(layout.boardRect, flip) {
@@ -300,7 +315,9 @@ fun DrawScope.drawDynamic(
     val s = c.state
     val g = layout.geometry
     val t = layout.transform
-    val pos = s.position
+    val focus = c.focus
+    // Reviewing a mistake: show the position before that turn.
+    val pos = focus?.before ?: s.position
     val pulse = (sin(now / 1e9 * 5.0) * 0.5 + 0.5).toFloat()
     val radius = g.checker / 2
     val interact = c.canInteract
@@ -364,6 +381,11 @@ fun DrawScope.drawDynamic(
             drawChecker(f.positionAt(now), radius, theme.checkers(f.player), lifted = f.liftAt(now))
         }
         c.drag?.let { drawChecker(it.board, radius, theme.checkers(s.current), lifted = 1f) }
+
+        if (focus != null) {
+            drawMoveArrows(g, focus.before, focus.player, focus.playedMoves, PlayedColor, -0.13f)
+            drawMoveArrows(g, focus.before, focus.player, focus.bestMoves, BestColor, 0.13f)
+        }
     }
 
     // Stack counters, upright for the owner of the stack (black sits opposite in face-to-face mode).
@@ -409,6 +431,56 @@ fun DrawScope.drawDynamic(
         val m = measurer.measure(badge, style.copy(color = theme.accent, fontSize = style.fontSize * 0.9f))
         val at = mid + side * (c.tray.dockSize * 0.95f) - Offset(m.size.width / 2f, m.size.height / 2f)
         drawText(m, topLeft = at)
+    }
+}
+
+// ------------------------------------------------------------------ review arrows
+
+private val PlayedColor = Color(0xFFE53935)
+private val BestColor = Color(0xFF2E9E4F)
+
+/** Arrows for [moves] played from [before], shifted sideways by [shift] so two sets don't overlap. */
+private fun DrawScope.drawMoveArrows(
+    g: BoardGeometry,
+    before: Position,
+    player: Player,
+    moves: List<Move>,
+    color: Color,
+    shift: Float,
+) {
+    val variant = before.variant
+    var pos = before
+    for (m in moves) {
+        val fromSpot = variant.spotOf(player, m.from)
+        val toSpot = variant.spotOf(player, m.to)
+        val a = g.stackTop(fromSpot, GameController.countAt(pos, fromSpot))
+        val next = pos.apply(player, m)
+        val b = g.stackTop(toSpot, GameController.countAt(next, toSpot))
+        pos = next
+        val d = b - a
+        val len = d.getDistance()
+        if (len < 0.01f) continue
+        val dir = d / len
+        val side = Offset(-dir.y, dir.x) * shift
+        val start = a + side
+        val tip = b + side
+        val headLen = 0.42f
+        val shaftEnd = tip - dir * (headLen * 0.8f)
+        // Dark outline first so the arrow reads on light and dark points alike.
+        drawLine(Color.Black.copy(alpha = 0.55f), start, shaftEnd, 0.2f, cap = StrokeCap.Round)
+        drawLine(color, start, shaftEnd, 0.13f, cap = StrokeCap.Round)
+        drawCircle(Color.Black.copy(alpha = 0.55f), 0.17f, start)
+        drawCircle(color, 0.13f, start)
+        val n = Offset(-dir.y, dir.x)
+        val head = Path().apply {
+            moveTo(tip.x, tip.y)
+            val base = tip - dir * headLen
+            lineTo(base.x + n.x * 0.24f, base.y + n.y * 0.24f)
+            lineTo(base.x - n.x * 0.24f, base.y - n.y * 0.24f)
+            close()
+        }
+        drawPath(head, Color.Black.copy(alpha = 0.55f), style = Stroke(0.08f, join = StrokeJoin.Round))
+        drawPath(head, color)
     }
 }
 
@@ -597,7 +669,7 @@ private fun GameOverCard(c: GameController, theme: BoardTheme, onMenu: () -> Uni
         if (reviews == null) {
             Text("Разбираю партию…", color = Color(0xFF9C9080), fontSize = 14.sp)
         } else {
-            for (review in reviews) ReviewBlock(review, theme, titled = reviews.size > 1)
+            for (review in reviews) ReviewBlock(review, theme, titled = reviews.size > 1) { c.showMistake(it) }
         }
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -610,9 +682,28 @@ private fun GameOverCard(c: GameController, theme: BoardTheme, onMenu: () -> Uni
     }
 }
 
+private fun severityColor(s: Severity) = when (s) {
+    Severity.NOTICEABLE -> Color(0xFFE8A93A)
+    Severity.BAD -> Color(0xFFE8663A)
+    Severity.VERY_BAD -> Color(0xFFE53935)
+}
+
+@Composable
+private fun Dot(color: Color) {
+    Box(Modifier.padding(top = 5.dp).size(10.dp).background(color, RoundedCornerShape(50)))
+}
+
+@Composable
+private fun MoveLine(color: Color, label: String, text: String, size: Int = 14) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Dot(color)
+        Text("$label: $text", color = Color(0xFFF2E6CF), fontSize = size.sp)
+    }
+}
+
 /** Short review of one player: accuracy, style and the costliest moves. */
 @Composable
-private fun ReviewBlock(review: GameReview, theme: BoardTheme, titled: Boolean) {
+private fun ReviewBlock(review: GameReview, theme: BoardTheme, titled: Boolean, onShow: (Mistake) -> Unit) {
     val main = Color(0xFFF2E6CF)
     val dim = Color(0xFFA89C88)
     Column(
@@ -637,13 +728,77 @@ private fun ReviewBlock(review: GameReview, theme: BoardTheme, titled: Boolean) 
                 color = dim, fontSize = 14.sp,
             )
         } else {
-            Text("Главные ошибки (в скобках — сколько очков в среднем стоил ход):", color = dim, fontSize = 13.sp)
+            Text("Главные ошибки — нажмите, чтобы увидеть на доске:", color = dim, fontSize = 13.sp)
             for (m in review.mistakes) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp)
+                        .background(Color(0x26FFFFFF), RoundedCornerShape(10.dp))
+                        .clickable { onShow(m) }
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Ход ${m.turn} · выпало ${m.dice.joinToString("-")} · ",
+                            color = main, fontSize = 14.sp, fontWeight = FontWeight.Bold,
+                        )
+                        Text(m.severity.title, color = severityColor(m.severity), fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    }
+                    MoveLine(PlayedColor, "Вы", m.playedText, 13)
+                    MoveLine(BestColor, "Лучше", m.bestText, 13)
+                    Text("Показать на доске ›", color = theme.accent, fontSize = 13.sp)
+                }
+            }
+        }
+    }
+}
+
+/** Explanation of the mistake shown on the board, with stepping between mistakes. */
+@Composable
+private fun MistakeCard(c: GameController, m: Mistake, theme: BoardTheme) {
+    val all = c.reviewMistakes
+    Box(Modifier.fillMaxSize().padding(8.dp), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier
+                .widthIn(max = 720.dp)
+                .fillMaxWidth()
+                .background(Color(0xF21A120C), RoundedCornerShape(18.dp))
+                .border(1.5.dp, severityColor(m.severity), RoundedCornerShape(18.dp))
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "Ход ${m.turn} (${m.dice.joinToString("-")}): ${m.played} → лучше ${m.best} " +
-                        "(−${"%.2f".format(m.cost)})",
-                    color = main, fontSize = 13.sp,
+                    "Ход ${m.turn} · выпало ${m.dice.joinToString("-")} · ",
+                    color = Color(0xFFF2E6CF), fontSize = 16.sp, fontWeight = FontWeight.Bold,
                 )
+                Text(m.severity.title, color = severityColor(m.severity), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            }
+            MoveLine(PlayedColor, "Вы", m.playedText)
+            MoveLine(BestColor, "Лучше", m.bestText)
+            m.why?.let { Text("Почему: $it", color = Color(0xFFBFB3A0), fontSize = 14.sp) }
+            Row(
+                Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (all.size > 1) {
+                    OutlinedButton(onClick = { c.stepMistake(-1) }, contentPadding = PaddingValues(horizontal = 14.dp)) {
+                        Text("‹", color = theme.accent, fontSize = 18.sp)
+                    }
+                    Text("${all.indexOf(m) + 1} из ${all.size}", color = Color(0xFFA89C88), fontSize = 13.sp)
+                    OutlinedButton(onClick = { c.stepMistake(1) }, contentPadding = PaddingValues(horizontal = 14.dp)) {
+                        Text("›", color = theme.accent, fontSize = 18.sp)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                Button(
+                    onClick = { c.showMistake(null) },
+                    colors = ButtonDefaults.buttonColors(containerColor = theme.accent, contentColor = Color(0xFF1B1410)),
+                ) { Text("К итогам", fontWeight = FontWeight.Bold) }
             }
         }
     }

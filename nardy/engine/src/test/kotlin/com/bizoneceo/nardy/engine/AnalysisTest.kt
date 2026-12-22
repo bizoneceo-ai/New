@@ -41,7 +41,22 @@ class AnalysisTest {
             assertTrue(random.accuracy < ai.accuracy, "$variant: random ${random.accuracy} vs ai ${ai.accuracy}")
             assertTrue(ai.accuracy >= 95, "$variant: the computer's own moves should score ~100, got ${ai.accuracy}")
             assertTrue(random.mistakes.isNotEmpty() && random.mistakes.size <= 3)
-            assertTrue(random.mistakes.all { it.cost > 0f && it.played != it.best })
+            assertTrue(random.mistakes.all { it.cost > 0f && it.playedMoves != it.bestMoves && it.playedText.isNotEmpty() })
         }
+    }
+
+    @Test
+    fun movesAreDescribedInWords() {
+        // One checker 16 → 13 → 7 is one movement; doubles of the same checker are counted.
+        val text = Analysis.describe(listOf(Move(16, 13, 3), Move(13, 7, 6)), Variant.LONG, Player.WHITE, past = true)
+        assertTrue(text == "провели шашку с 16 на 7", text)
+        val head = Analysis.describe(listOf(Move(13, 7, 6), Move(24, 21, 3)), Variant.LONG, Player.WHITE, past = false)
+        assertTrue(head == "провести шашку с 13 на 7, снять шашку с головы на 21", head)
+        val pair = Analysis.describe(listOf(Move(8, 5, 3), Move(8, 5, 3)), Variant.SHORT, Player.WHITE, past = true)
+        assertTrue(pair == "провели две шашки с 8 на 5", pair)
+        // Black's numbers are shown as printed on the board.
+        val black = Analysis.describe(listOf(Move(24, 18, 6)), Variant.LONG, Player.BLACK, past = true)
+        assertTrue(black == "сняли шашку с головы на 6", black)
+        assertTrue(Severity.of(0.05f) == Severity.NOTICEABLE && Severity.of(0.12f) == Severity.BAD && Severity.of(0.3f) == Severity.VERY_BAD)
     }
 }

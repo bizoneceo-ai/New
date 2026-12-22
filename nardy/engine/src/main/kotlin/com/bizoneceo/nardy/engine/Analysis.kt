@@ -12,14 +12,39 @@ enum class PlayStyle(val title: String) {
     DEFENSIVE("защитный"),
 }
 
+enum class Severity(val title: String) {
+    NOTICEABLE("заметная ошибка"),
+    BAD("грубая ошибка"),
+    VERY_BAD("очень грубая ошибка");
+
+    companion object {
+        fun of(cost: Float): Severity = when {
+            cost >= 0.25f -> VERY_BAD
+            cost >= 0.10f -> BAD
+            else -> NOTICEABLE
+        }
+    }
+}
+
 class Mistake(
     val turn: Int,
     val dice: List<Int>,
-    val played: String,
-    val best: String,
+    val player: Player,
+    /** Position before the turn, to show the moves on the board. */
+    val before: Position,
+    val playedMoves: List<Move>,
+    val bestMoves: List<Move>,
     /** Equity lost, in points per game. */
     val cost: Float,
-)
+) {
+    val severity: Severity get() = Severity.of(cost)
+    /** "провели шашку с 16 на 7" */
+    val playedText: String get() = Analysis.describe(playedMoves, before.variant, player, past = true)
+    /** "снять шашку с головы на 21" */
+    val bestText: String get() = Analysis.describe(bestMoves, before.variant, player, past = false)
+    /** A one-line hint about what the better move achieves, when one is obvious. */
+    val why: String? get() = Analysis.why(before, playedMoves, bestMoves, player)
+}
 
 /** Short post-game review of one player. */
 class GameReview(
@@ -56,7 +81,6 @@ object Analysis {
         var errors = 0
         var blunders = 0
         var styleSum = 0f
-        var attackFeatures = 0f
         val mistakes = ArrayList<Mistake>()
         var turnNo = 0
 
@@ -84,11 +108,10 @@ object Analysis {
             if (loss >= ERROR) errors++
             if (loss >= BLUNDER) blunders++
             if (loss >= ERROR) {
-                mistakes += Mistake(turnNo, s.dice, notation(rec.moves, variant, player), notation(best.moves, variant, player), loss)
+                mistakes += Mistake(turnNo, s.dice, player, s.position, rec.moves, best.moves, loss)
             }
-            val a = aggression(s.position, played, player, rec.moves)
-            styleSum += a - aggression(s.position, best.result, player, best.moves)
-            attackFeatures += a
+            styleSum += aggression(s.position, played, player, rec.moves) -
+                aggression(s.position, best.result, player, best.moves)
         }
 
         val accuracy = if (decisions == 0) 100 else (100 * scoreSum / decisions).toInt()
@@ -164,4 +187,100 @@ object Analysis {
             val to = if (m.to == OFF) "выброс" else variant.abs(player, m.to).toString()
             "$from/$to" + if (m.hit) "*" else ""
         }
+
+    // ------------------------------------------------------------ in words
+
+    private class Chain(val start: Int, var end: Int, val hits: MutableList<Int> = ArrayList())
+
+    /** Joins moves of the same checker: 16/13 13/7 is one checker from 16 to 7. */
+    private fun chains(moves: List<Move>): List<Chain> {
+        val result = ArrayList<Chain>()
+        for (m in moves) {
+            val c = result.lastOrNull { it.end == m.from && it.end != OFF }
+                ?: Chain(m.from, m.from).also { result += it }
+            c.end = m.to
+            if (m.hit) c.hits += m.to
+        }
+        return result
+    }
+
+    private val COUNT_WORDS = mapOf(2 to "две", 3 to "три", 4 to "четыре")
+
+    /**
+     * "провели шашку с 16 на 7, сняли шашку с головы на 21" — points by the
+     * numbers on the board frame.
+     */
+    fun describe(moves: List<Move>, variant: Variant, player: Player, past: Boolean): String {
+        if (moves.isEmpty()) return if (past) "ходов не было" else "не ходить"
+        fun abs(rel: Int) = variant.abs(player, rel)
+        fun verb(pastForm: String, infinitive: String) = if (past) pastForm else infinitive
+        val parts = LinkedHashMap<String, Int>()
+        for (c in chains(moves)) {
+            val text = when {
+                c.start == BAR -> verb("ввели", "ввести") + " {} с бара на ${abs(c.end)}"
+                c.end == OFF -> verb("выбросили", "выбросить") + " {} с ${abs(c.start)}"
+                variant == Variant.LONG && c.start == 24 -> verb("сняли", "снять") + " {} с головы на ${abs(c.end)}"
+                else -> verb("провели", "провести") + " {} с ${abs(c.start)} на ${abs(c.end)}"
+            } + c.hits.joinToString("") { " и " + verb("побили", "побить") + " шашку соперника на ${abs(it)}" }
+            parts[text] = (parts[text] ?: 0) + 1
+        }
+        return parts.entries.joinToString(", ") { (text, n) ->
+            text.replace("{}", if (n == 1) "шашку" else "${COUNT_WORDS[n] ?: n} шашки")
+        }
+    }
+
+    /** Why the better move is better, when a simple reason stands out. */
+    fun why(before: Position, played: List<Move>, best: List<Move>, me: Player): String? {
+        val v = before.variant
+        val opp = me.opponent
+        var a = before
+        for (m in played) a = a.apply(me, m)
+        var b = before
+        for (m in best) b = b.apply(me, m)
+        fun abs(rel: Int) = v.abs(me, rel)
+
+        if (b.off(me) > a.off(me)) return "в конце партии важнее выбрасывать шашки, чем двигать их по дому"
+        when (v) {
+            Variant.SHORT -> {
+                val hitsA = played.count { it.hit }
+                val hitsB = best.count { it.hit }
+                if (hitsB > hitsA) return "бой отправлял шашку соперника на бар и отнимал у него темп"
+                if (hitsA > hitsB) return "бой здесь мало давал, а ваши шашки оставались под ответным ударом"
+                val newPoint = (1..12).firstOrNull { b.count(me, it) >= 2 && a.count(me, it) < 2 }
+                if (newPoint != null) return "лучший ход закрывает пункт ${abs(newPoint)} — его не пройти сопернику"
+                val blotsA = (1..24).count { a.count(me, it) == 1 }
+                val blotsB = (1..24).count { b.count(me, it) == 1 }
+                if (blotsA > blotsB) return "вы оставили больше одиночных шашек, которые соперник может побить"
+                val backA = (19..24).sumOf { a.count(me, it) }
+                val backB = (19..24).sumOf { b.count(me, it) }
+                if (backB < backA) return "лучше было уводить задние шашки из дома соперника, пока путь открыт"
+            }
+            Variant.LONG -> {
+                val headA = a.count(me, 24)
+                val headB = b.count(me, 24)
+                if (headB < headA) return "голову лучше разбирать каждый ход — иначе шашки застрянут"
+                fun blockLen(p: Position): Int {
+                    var run = 0
+                    var best0 = 0
+                    for (q in 1..24) {
+                        val mine = p.count(me, v.rel(me, v.abs(opp, q))) > 0
+                        run = if (mine) run + 1 else 0
+                        if (mine && (q + 1..24).any { p.count(opp, it) > 0 }) best0 = maxOf(best0, run)
+                    }
+                    return best0
+                }
+                if (blockLen(b) > blockLen(a)) return "лучший ход строит забор на пути соперника"
+                val newPoint = (1..23).firstOrNull { b.count(me, it) > 0 && a.count(me, it) == 0 }
+                val pointsA = (1..23).count { a.count(me, it) > 0 }
+                val pointsB = (1..23).count { b.count(me, it) > 0 }
+                if (pointsB > pointsA && newPoint != null) {
+                    return "лучший ход занимает пункт ${abs(newPoint)}: больше занятых пунктов — больше вариантов и меньше места сопернику"
+                }
+                val stackA = (1..23).maxOf { a.count(me, it) }
+                val stackB = (1..23).maxOf { b.count(me, it) }
+                if (stackA > stackB && stackA >= 5) return "много шашек на одном пункте — потеря гибкости"
+            }
+        }
+        return null
+    }
 }
